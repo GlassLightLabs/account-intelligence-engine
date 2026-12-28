@@ -8,15 +8,13 @@ import shutil
 from datetime import date, datetime
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
+from .errors import IngestError
 from .store import AccountStore, sha256_file
 
 SUPPORTED = (".csv", ".xlsx")
-
-
-class IngestError(Exception):
-    pass
 
 
 def _find(src_dir: Path, stem: str) -> Path | None:
@@ -66,6 +64,32 @@ def _blank(v) -> bool:
     return v is None or (isinstance(v, float) and pd.isna(v)) or str(v).strip() == ""
 
 
+def _rows_where(df: pd.DataFrame, tests: list) -> pd.Series:
+    """True for each row that passes every (column position, test) pair.
+
+    Works a column at a time and only looks further at rows that passed so far. Almost no real row passes the
+    first test, so this costs about one column of work instead of building every row (df.apply(axis=1)).
+    """
+    hit = np.ones(len(df), dtype=bool)
+    for at, test in tests:
+        left = np.flatnonzero(hit)
+        if not left.size:
+            break
+        hit[left] = [test(v) for v in df.iloc[left, at].tolist()]
+    return pd.Series(hit, index=df.index)
+
+
+def _header_repeats(df: pd.DataFrame, required: list[str]) -> pd.Series:
+    """Rows that repeat the header, as paged reports do."""
+    names = df.columns.tolist()
+    return _rows_where(df, [(names.index(c), lambda v, c=c: _norm_header(v) == c) for c in required])
+
+
+def _blank_rows(df: pd.DataFrame) -> pd.Series:
+    """Rows where every cell is blank."""
+    return _rows_where(df, [(at, _blank) for at in range(df.shape[1])])
+
+
 def _read_raw(path: Path, required: list[str]) -> tuple[pd.DataFrame, int]:
     """Read a file, find the header row, return (data with normalized headers, header line no)."""
     if path.suffix == ".csv":
@@ -110,8 +134,7 @@ def _read_raw(path: Path, required: list[str]) -> tuple[pd.DataFrame, int]:
         df = raw.iloc[header_at + 1:].copy()
         df.columns = raw.iloc[header_at].tolist()
     df.columns = [_norm_header(c) for c in df.columns]
-    repeats = df.apply(lambda r: all(_norm_header(r[c]) == c for c in required), axis=1)
-    return df[~repeats].reset_index(drop=True), header_at + 1
+    return df[~_header_repeats(df, required)].reset_index(drop=True), header_at + 1
 
 
 THOUSANDS = re.compile(r"^[+-]?\d{1,3}(,\d{3})+(\.\d+)?$")
@@ -190,8 +213,9 @@ def load_frames(store: AccountStore, staged: dict[str, Path]) -> tuple[dict[str,
         missing = [c for c in required if c not in df.columns]
         if missing:
             raise IngestError(f"{path.name} is missing required columns: {missing}")
-        blank_rows = df.apply(lambda r: all(_blank(v) for v in r), axis=1)
-        df = df[~blank_rows]
+        if df.empty:
+            raise IngestError(f"{path.name} has a header row but no data rows")
+        df = df[~_blank_rows(df)]
         first = df.iloc[:, 0].map(lambda v: "" if _blank(v) else str(v))
         total_rows = first.str.match(total_re)
         df = df[~total_rows]

@@ -18,12 +18,10 @@ import sys
 from importlib import resources
 from pathlib import Path
 
+from .errors import GateError, IngestError
 from .export import export_site
 from .formatting import fmt_delta, fmt_value
-from .ingest import IngestError, detect_period
 from .investigations import add_note, site_items
-from .pipeline import run
-from .render import GateError, render_site
 from .store import AccountStore, read_json
 
 
@@ -123,6 +121,9 @@ def main(argv: list[str] | None = None) -> int:
             store.init(a.name, spec)
             print(f"Initialized account '{a.name}' at {a.account}")
         elif a.cmd == "run":
+            from .ingest import detect_period  # loads pandas, which only this command needs
+            from .pipeline import run
+
             period = a.period
             if period is None:
                 if a.input is None:
@@ -136,6 +137,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"WARNING: later periods {res['stale_later_periods']} were computed before this one. "
                       "Re-run them in order to refresh their comparisons.", file=sys.stderr)
         elif a.cmd == "render":
+            from .render import render_site  # loads openpyxl
+
             print(json.dumps(render_site(store, a.site, a.period), indent=2))
         elif a.cmd == "name":
             store.set_site_name(a.site, a.display_name)

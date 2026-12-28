@@ -15,15 +15,12 @@ from pathlib import Path
 from openpyxl import Workbook
 from openpyxl.styles import Font
 
+from .errors import GateError
 from .formatting import claim, fmt_delta, fmt_value, literal
 from .investigations import site_items
 from .store import AccountStore, now_iso, read_json, sha256_file
 
 SHORT_CLAIM = re.compile(r"<!--claim:(?![^>]*@)([^>]*?)-->")
-
-
-class GateError(Exception):
-    pass
 
 
 def _layout(spec: dict) -> dict:

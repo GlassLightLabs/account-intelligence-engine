@@ -1,5 +1,8 @@
 import csv
 import importlib.util
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -7,6 +10,7 @@ from openpyxl import Workbook
 
 from aie.detect import detect
 from aie.formatting import fmt_delta, fmt_value
+from aie.ingest import IngestError, load_frames
 from aie.pipeline import run
 from aie.store import AccountStore
 from aie_integrity.context import Account
@@ -181,3 +185,49 @@ def test_claims_precheck_catches_a_wrong_number_before_render(tmp_path):
     bad = check_interpretation(Account(store.root), "site-02", "2026-09")
     assert bad["status"] == "BLOCKED"
     assert any(x["level"] == "warning" and "unsupported" in x["check"] for x in bad["findings"])
+
+
+HEADER = ["Date", "Employee ID", "Department", "Paid Hours", "Earned Hours"]
+ROW = ["2026-09-01", "B1", "Wash", "8", "7"]
+
+
+def _load_labor(tmp_path, rows, ext):
+    store = AccountStore(tmp_path / "acct")
+    store.init("X", SPEC)
+    path = tmp_path / f"labor.{ext}"
+    if ext == "csv":
+        with path.open("w", newline="") as fh:
+            csv.writer(fh).writerows(rows)
+    else:
+        wb = Workbook()
+        for r in rows:
+            wb.active.append([c or None for c in r])
+        wb.save(path)
+    frames, meta = load_frames(store, {"labor": path})
+    return frames["labor"], meta["labor"]
+
+
+@pytest.mark.parametrize("ext", ["csv", "xlsx"])
+def test_repeated_headers_and_blank_rows_are_dropped(tmp_path, ext):
+    almost_header = ["date", "B2", "Wash", "8", "7"]
+    rows = [HEADER, ROW, [""] * 5, HEADER, [" "] * 5, ["2026-09-02", *ROW[1:]], [h.lower() for h in HEADER]]
+    labor, meta = _load_labor(tmp_path, rows, ext)
+    assert labor["date"].tolist() == ["2026-09-01", "2026-09-02"]
+    assert meta["rows"] == 2 and meta["header_line"] == 1
+    # a row that only starts like the header is data, so its bad date is reported rather than dropped
+    (tmp_path / "bad").mkdir()
+    with pytest.raises(IngestError, match="labor.*date: 1 empty or unparseable"):
+        _load_labor(tmp_path / "bad", [HEADER, ROW, almost_header], ext)
+
+
+@pytest.mark.parametrize("ext", ["csv", "xlsx"])
+@pytest.mark.parametrize("rows", [[HEADER], [HEADER, HEADER, HEADER]])
+def test_file_with_no_data_rows_is_refused(tmp_path, ext, rows):
+    with pytest.raises(IngestError, match="no data rows"):
+        _load_labor(tmp_path, rows, ext)
+
+
+def test_reading_commands_do_not_load_pandas():
+    code = "import sys, aie.cli; sys.exit(bool({'pandas', 'openpyxl'} & set(sys.modules)))"
+    env = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
+    assert subprocess.run([sys.executable, "-c", code], env=env).returncode == 0
