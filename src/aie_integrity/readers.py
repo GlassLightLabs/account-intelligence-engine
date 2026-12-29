@@ -12,6 +12,7 @@ import io
 import math
 import re
 from datetime import date, datetime
+from functools import lru_cache
 from pathlib import Path
 
 
@@ -32,9 +33,14 @@ def locate(folder: Path, stem: str) -> Path | None:
 SCAN_LIMIT = 20
 
 
+# Files repeat the same few texts (departments, reasons, dates) on every row, so each distinct one is worked out once.
+@lru_cache(maxsize=4096)
+def _key_text(text: str) -> str:
+    return re.sub(r"[\s\-]+", "_", text.strip().lower())
+
+
 def header_key(name) -> str:
-    text = "" if name is None else str(name).strip().lower()
-    return re.sub(r"[\s\-]+", "_", text)
+    return "" if name is None else _key_text(str(name))
 
 
 def _empty(cell) -> bool:
@@ -75,6 +81,7 @@ def raw_table(path: Path, required: list[str]) -> tuple[list[str], list[list], i
     return [], [], 0
 
 
+@lru_cache(maxsize=4096)
 def _clean_cat(text: str) -> str:
     return re.sub(r"[\s_\-]+", " ", text.lower()).strip()
 
@@ -109,16 +116,22 @@ def parse_cell(value, typ: str):
     raise ValueError(f"unknown type {typ}")
 
 
+@lru_cache(maxsize=4096)
+def _iso_date(text: str, fmt: str) -> str | None:
+    try:
+        return datetime.strptime(text, fmt).date().isoformat()
+    except ValueError:
+        return None
+
+
 def parse_date(value, fmt: str):
     if isinstance(value, datetime):
         return value.date().isoformat(), True
     if isinstance(value, date):
         return value.isoformat(), True
     text = "" if value is None else str(value).strip()
-    try:
-        return datetime.strptime(text, fmt).date().isoformat(), True
-    except ValueError:
-        return None, False
+    iso = _iso_date(text, fmt)
+    return iso, iso is not None
 
 
 def read_typed(path: Path, columns: dict[str, str], total_pattern: str, date_formats: list[str]):

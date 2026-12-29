@@ -12,7 +12,7 @@ import json
 import re
 from pathlib import Path
 
-from .render import GateError
+from .errors import GateError
 from .store import AccountStore, sha256_file
 
 COMMENT = re.compile(r"<!--.*?-->", re.S)
